@@ -72,6 +72,7 @@ var bufdefaults = map[string]string{
 	"Ctrl-g":         "ToggleHelp",
 	"Alt-g":          "ToggleKeyMenu",
 	"Ctrl-r":         "ToggleRuler",
+	"Alt-s":          "ToggleSelectMode",
 	"Ctrl-l":         "command-edit:goto ",
 	"Delete":         "Delete",
 	"Ctrl-b":         "ShellMode",

@@ -64,6 +64,9 @@ func (h *BufPane) MousePress(e *tcell.EventMouse) bool {
 		return false
 	}
 	mouseLoc := h.LocFromVisual(buffer.Loc{mx, my})
+	// A normal click leaves selection mode; double/triple clicks re-enter it
+	// below so the selection can be extended with cursor movement.
+	h.exitSelectMode()
 	h.Cursor.Loc = mouseLoc
 
 	if b.NumCursors() > 1 {
@@ -72,13 +75,17 @@ func (h *BufPane) MousePress(e *tcell.EventMouse) bool {
 		h.Cursor = h.Buf.GetActiveCursor()
 		h.Cursor.Loc = mouseLoc
 	}
-	if time.Since(h.lastClickTime)/time.Millisecond < config.DoubleClickThreshold && (mouseLoc.X == h.lastLoc.X && mouseLoc.Y == h.lastLoc.Y) {
+	// On touch screens two taps rarely land on exactly the same cell, so allow
+	// a one-column difference when detecting double and triple clicks.
+	nearLast := mouseLoc.Y == h.lastLoc.Y && util.Abs(mouseLoc.X-h.lastLoc.X) <= 1
+	if time.Since(h.lastClickTime)/time.Millisecond < config.DoubleClickThreshold && nearLast {
 		if h.DoubleClick {
 			// Triple click
 			h.lastClickTime = time.Now()
 
 			h.TripleClick = true
 			h.DoubleClick = false
+			h.selectMode = true
 
 			h.Cursor.SelectLine()
 			h.Cursor.CopySelection(clipboard.PrimaryReg)
@@ -88,6 +95,7 @@ func (h *BufPane) MousePress(e *tcell.EventMouse) bool {
 
 			h.DoubleClick = true
 			h.TripleClick = false
+			h.selectMode = true
 
 			h.Cursor.SelectWord()
 			h.Cursor.CopySelection(clipboard.PrimaryReg)
@@ -110,9 +118,14 @@ func (h *BufPane) MousePress(e *tcell.EventMouse) bool {
 
 func (h *BufPane) MouseDrag(e *tcell.EventMouse) bool {
 	mx, my := e.Position()
-	// ignore drag on the status line
-	if my >= h.BufView().Y+h.BufView().Height {
-		return false
+	// Clamp the drag position to the buffer area. Touch screens often report
+	// positions on the status line or below it while the finger is still
+	// selecting, which used to abort the selection.
+	v := h.BufView()
+	if my < v.Y {
+		my = v.Y
+	} else if my >= v.Y+v.Height {
+		my = v.Y + v.Height - 1
 	}
 	h.Cursor.Loc = h.LocFromVisual(buffer.Loc{mx, my})
 
@@ -130,19 +143,59 @@ func (h *BufPane) MouseDrag(e *tcell.EventMouse) bool {
 }
 
 func (h *BufPane) MouseRelease(e *tcell.EventMouse) bool {
-	// We could finish the selection based on the release location as in the
-	// commented out code below, to allow text selections even in a terminal
-	// that doesn't support mouse motion events. But when the mouse click is
-	// within the scroll margin, that would cause a scroll and selection
-	// even for a simple mouse click, which is not good.
-	// if !h.DoubleClick && !h.TripleClick {
-	// 	mx, my := e.Position()
-	// 	h.Cursor.Loc = h.LocFromVisual(buffer.Loc{mx, my})
-	// 	h.Cursor.SetSelectionEnd(h.Cursor.Loc)
-	// }
+	// Some terminals, especially on mobile devices, only report the press and
+	// release positions without any motion events while the finger is dragging.
+	// In that case no selection was made during the drag, so complete it here
+	// using the release position. This also covers double/triple clicks that
+	// are held and dragged. The raw position is compared with the press
+	// position so that a simple click (which may scroll the view when it lands
+	// in the scroll margin) does not create an unintended selection.
+	mx, my := e.Position()
+	v := h.BufView()
+	pressInBuf := h.mousePressY >= v.Y && h.mousePressY < v.Y+v.Height
+	if pressInBuf && (mx != h.mousePressX || my != h.mousePressY) {
+		if my < v.Y {
+			my = v.Y
+		} else if my >= v.Y+v.Height {
+			my = v.Y + v.Height - 1
+		}
+		h.Cursor.Loc = h.LocFromVisual(buffer.Loc{mx, my})
+		if h.TripleClick {
+			h.Cursor.AddLineToSelection()
+		} else if h.DoubleClick {
+			h.Cursor.AddWordToSelection()
+		} else {
+			h.Cursor.SelectTo(h.Cursor.Loc)
+		}
+		h.Cursor.StoreVisualX()
+		h.Relocate()
+	}
 
 	if h.Cursor.HasSelection() {
 		h.Cursor.CopySelection(clipboard.PrimaryReg)
+	}
+	return true
+}
+
+// exitSelectMode leaves selection mode and copies the selection to the primary
+// register (same behavior as releasing a mouse selection).
+func (h *BufPane) exitSelectMode() {
+	if h.selectMode {
+		h.selectMode = false
+		h.Cursor.CopySelection(clipboard.PrimaryReg)
+	}
+}
+
+// ToggleSelectMode turns selection mode on or off. While it is on, movement
+// keys extend the selection instead of moving the cursor, which makes text
+// selection possible on touch terminals that turn drag gestures into keys.
+func (h *BufPane) ToggleSelectMode() bool {
+	if h.selectMode {
+		h.exitSelectMode()
+		InfoBar.Message("Selection mode off")
+	} else {
+		h.selectMode = true
+		InfoBar.Message("Selection mode: move the cursor to extend the selection (Esc to exit)")
 	}
 	return true
 }

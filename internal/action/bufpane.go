@@ -224,6 +224,13 @@ type BufPane struct {
 	// (possibly multiple) buttons were pressed previously.
 	mousePressed map[MouseEvent]bool
 
+	// Some terminals (especially on mobile devices) only report the mouse
+	// press and release events but no motion events in between. Remember the
+	// press position so the selection can still be completed at the release
+	// position.
+	mousePressX int
+	mousePressY int
+
 	// This stores when the last click was
 	// This is useful for detecting double and triple clicks
 	lastClickTime time.Time
@@ -239,6 +246,11 @@ type BufPane struct {
 	DoubleClick bool
 	// Same here, just to keep track for mouse move events
 	TripleClick bool
+
+	// selectMode makes cursor movement keys extend the current selection
+	// instead of moving the cursor. This is useful on touch terminals that
+	// turn drag gestures into arrow keys.
+	selectMode bool
 
 	// Should the current multiple cursor selection search based on word or
 	// based on selection (false for selection, true for word)
@@ -473,13 +485,16 @@ func (h *BufPane) HandleEvent(event tcell.Event) {
 				state: MousePress,
 			}
 			isDrag := len(h.mousePressed) > 0
+			realButton := e.Buttons()&^(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != tcell.ButtonNone
 
-			if e.Buttons() & ^(tcell.WheelUp|tcell.WheelDown|tcell.WheelLeft|tcell.WheelRight) != tcell.ButtonNone {
+			if realButton {
 				h.mousePressed[me] = true
 			}
 
 			if isDrag {
 				me.state = MouseDrag
+			} else if realButton {
+				h.mousePressX, h.mousePressY = e.Position()
 			}
 			h.DoMouseEvent(me, e)
 		} else {
@@ -540,6 +555,31 @@ func (h *BufPane) Bindings() *KeyTree {
 // remaining to process before executing an action (if this is a key
 // sequence event). Returns false if no action found.
 func (h *BufPane) DoKeyEvent(e Event) bool {
+	if h.selectMode {
+		h.Bindings().ResetEvents()
+		if ke, ok := e.(KeyEvent); ok && ke.mod == 0 && !ke.any {
+			switch ke.code {
+			case tcell.KeyLeft:
+				return h.SelectLeft()
+			case tcell.KeyRight:
+				return h.SelectRight()
+			case tcell.KeyUp:
+				return h.SelectUp()
+			case tcell.KeyDown:
+				return h.SelectDown()
+			case tcell.KeyPgUp:
+				return h.SelectPageUp()
+			case tcell.KeyPgDn:
+				return h.SelectPageDown()
+			case tcell.KeyHome:
+				return h.SelectToStartOfLine()
+			case tcell.KeyEnd:
+				return h.SelectToEndOfLine()
+			}
+		}
+		// Any other key leaves selection mode and is handled normally.
+		h.exitSelectMode()
+	}
 	binds := h.Bindings()
 	action, more := binds.NextEvent(e, nil)
 	if action != nil && !more {
@@ -818,6 +858,7 @@ var BufKeyActions = map[string]BufKeyAction{
 	"ShellMode":                 (*BufPane).ShellMode,
 	"CommandMode":               (*BufPane).CommandMode,
 	"ToggleOverwriteMode":       (*BufPane).ToggleOverwriteMode,
+	"ToggleSelectMode":          (*BufPane).ToggleSelectMode,
 	"Escape":                    (*BufPane).Escape,
 	"Quit":                      (*BufPane).Quit,
 	"QuitAll":                   (*BufPane).QuitAll,
